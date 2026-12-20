@@ -17,12 +17,13 @@
 		"nodejs_compat"
 	],
 	// Limits on AI requests, to keep OpenAI costs bounded.
-	// Per client and minute (approximate, counted per Cloudflare location):
+	// First check, approximate and counted per Cloudflare location:
 	"ratelimits": [
 		{ "name": "BURST_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
 	],
-	// Per UTC day (exact, worldwide). A client is an IP address, which people can share.
+	// Exact and worldwide; days are UTC. A client is an IP address, which people can share.
 	"vars": {
+		"MINUTE_LIMIT_PER_CLIENT": 10,
 		"DAILY_LIMIT_PER_CLIENT": 200,
 		"DAILY_LIMIT_TOTAL": 3000
 	},

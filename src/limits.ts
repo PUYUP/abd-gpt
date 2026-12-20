@@ -3,13 +3,20 @@ import { DurableObject } from 'cloudflare:workers';
 export interface LimitsEnv {
 	BURST_LIMITER: RateLimit;
 	DAILY_USAGE: DurableObjectNamespace<DailyUsage>;
+	MINUTE_LIMIT_PER_CLIENT: number;
 	DAILY_LIMIT_PER_CLIENT: number;
 	DAILY_LIMIT_TOTAL: number;
 }
 
 export type LimitReason = 'burst' | 'client' | 'total';
 
-/** Counts AI requests per UTC day. One object serves the whole world, so the total is exact. */
+export interface Limits {
+	minute: number;
+	client: number;
+	total: number;
+}
+
+/** Counts AI requests per minute and UTC day. One object serves the whole world, so the counts are exact. */
 export class DailyUsage extends DurableObject {
 	constructor(ctx: DurableObjectState, env: unknown) {
 		super(ctx, env as never);
@@ -17,17 +24,20 @@ export class DailyUsage extends DurableObject {
 	}
 
 	/** Count one request, or say which limit is reached. Refused requests are not counted. */
-	take(client: string, perClient: number, total: number, day = new Date().toISOString().slice(0, 10)): LimitReason | null {
+	take(client: string, limits: Limits, now = new Date().toISOString()): LimitReason | null {
+		const day = now.slice(0, 10);
+		const minute = `${client} ${now.slice(11, 16)}`;
 		const sql = this.ctx.storage.sql;
 		const used = (key: string) =>
 			sql.exec<{ count: number }>('SELECT count FROM usage WHERE day = ? AND key = ?', day, key).toArray()[0]?.count ?? 0;
 
 		const totalUsed = used('total');
-		if (totalUsed >= total) return 'total';
-		if (used(client) >= perClient) return 'client';
+		if (totalUsed >= limits.total) return 'total';
+		if (used(client) >= limits.client) return 'client';
+		if (used(minute) >= limits.minute) return 'burst';
 
 		if (totalUsed === 0) sql.exec('DELETE FROM usage WHERE day <> ?', day);
-		for (const key of ['total', client]) {
+		for (const key of ['total', client, minute]) {
 			sql.exec('INSERT INTO usage VALUES (?, ?, 1) ON CONFLICT (day, key) DO UPDATE SET count = count + 1', day, key);
 		}
 		return null;
@@ -54,9 +64,14 @@ export async function clientKey(ip: string): Promise<string> {
 /** null when the request may go to the AI. */
 export async function checkLimits(env: LimitsEnv, ip: string): Promise<LimitReason | null> {
 	const key = await clientKey(ip);
+	// Cheap first check, but approximate: it lets short bursts through, so the exact count follows
 	const { success } = await env.BURST_LIMITER.limit({ key });
 	if (!success) return 'burst';
-	return env.DAILY_USAGE.getByName('global').take(key, env.DAILY_LIMIT_PER_CLIENT, env.DAILY_LIMIT_TOTAL);
+	return env.DAILY_USAGE.getByName('global').take(key, {
+		minute: env.MINUTE_LIMIT_PER_CLIENT,
+		client: env.DAILY_LIMIT_PER_CLIENT,
+		total: env.DAILY_LIMIT_TOTAL,
+	});
 }
 
 export function retryAfterSeconds(reason: LimitReason, now = Date.now()): number {

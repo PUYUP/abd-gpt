@@ -4,25 +4,36 @@ import { clientKey, DailyUsage, retryAfterSeconds } from '../src/limits';
 
 const usage = (name: string) => (env as any).DAILY_USAGE.getByName(name) as DurableObjectStub<DailyUsage>;
 
+const limits = (client: number, total: number, minute = 1000) => ({ minute, client, total });
+
 describe('DailyUsage', () => {
+	it('limits a client per minute exactly', async () => {
+		const stub = usage('minute');
+		const at = (time: string) => stub.take('a', limits(100, 100, 3), `2026-01-01T${time}Z`);
+		const results = await Promise.all(Array.from({ length: 8 }, () => at('10:00:30')));
+		expect(results.filter((r) => r === null).length).toBe(3);
+		expect(results.filter((r) => r === 'burst').length).toBe(5);
+		expect(await at('10:01:00')).toBeNull();
+	});
+
 	it('stops a client at its own limit without affecting others', async () => {
 		const stub = usage('client');
-		expect([await stub.take('a', 2, 100), await stub.take('a', 2, 100), await stub.take('a', 2, 100)]).toEqual([null, null, 'client']);
-		expect(await stub.take('b', 2, 100)).toBeNull();
+		expect([await stub.take('a', limits(2, 100)), await stub.take('a', limits(2, 100)), await stub.take('a', limits(2, 100))]).toEqual([null, null, 'client']);
+		expect(await stub.take('b', limits(2, 100))).toBeNull();
 	});
 
 	it('stops everyone at the total, also when requests arrive together', async () => {
 		const stub = usage('total');
-		const results = await Promise.all(Array.from({ length: 20 }, (_, i) => stub.take(`c${i}`, 5, 7)));
+		const results = await Promise.all(Array.from({ length: 20 }, (_, i) => stub.take(`c${i}`, limits(5, 7))));
 		expect(results.filter((r) => r === null).length).toBe(7);
 		expect(results.filter((r) => r === 'total').length).toBe(13);
 	});
 
 	it('starts again the next day and forgets the previous one', async () => {
 		const stub = usage('days');
-		await stub.take('a', 1, 1, '2026-01-01');
-		expect(await stub.take('a', 1, 1, '2026-01-01')).toBe('total');
-		expect(await stub.take('a', 1, 1, '2026-01-02')).toBeNull();
+		await stub.take('a', limits(1, 1), '2026-01-01T10:00:00Z');
+		expect(await stub.take('a', limits(1, 1), '2026-01-01T10:00:00Z')).toBe('total');
+		expect(await stub.take('a', limits(1, 1), '2026-01-02T10:00:00Z')).toBeNull();
 		const days = await runInDurableObject(stub, (_: DailyUsage, state) =>
 			state.storage.sql.exec('SELECT DISTINCT day FROM usage').toArray()
 		);
