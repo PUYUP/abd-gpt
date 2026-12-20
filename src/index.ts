@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { BookInfo, PROMPT, schema, toBookInfo } from './book-info';
+import { parseRecapRequest, RECAP_PROMPT, RecapRequest, recapSchema } from './recap';
 import { BookCatalog, normalizeQuery } from './books';
 import { checkLimits, clientKey, LimitsEnv, retryAfterSeconds } from './limits';
 
@@ -101,81 +102,39 @@ function validateInput(
 	};
 }
 
-async function getBookInfo(
-	content: string,
-	apiKey: string
-): Promise<BookInfo> {
-	const openai =
-		getOpenAI(apiKey);
-
-	const controller =
-		new AbortController();
-
-	const timeout =
-		setTimeout(
-			() =>
-				controller.abort(),
-			TIMEOUT_MS
-		);
+async function askModel(apiKey: string, name: string, schema: Record<string, unknown>, system: string, user: string): Promise<any> {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
 	try {
-		const response =
-			await openai.responses.create(
-				{
-					model: MODEL,
-
-					temperature: 0,
-
-					max_output_tokens:
-						1500,
-
-					input: [
-						{
-							role: 'system',
-							content:
-								PROMPT,
-						},
-						{
-							role: 'user',
-							content,
-						},
-					],
-
-					text: {
-						format: {
-							type: 'json_schema',
-							name: 'book_info',
-							strict: true,
-							schema,
-						},
-					},
-				},
-				{
-					signal:
-						controller.signal,
-				}
-			);
-
-		if (
-			!response.output_text
-		) {
-			throw new Error(
-				'Empty OpenAI response'
-			);
-		}
-
-		const parsed =
-			JSON.parse(
-				response.output_text
-			);
-
-		return toBookInfo(
-			content,
-			parsed
+		const response = await getOpenAI(apiKey).responses.create(
+			{
+				model: MODEL,
+				temperature: 0,
+				max_output_tokens: 1500,
+				input: [
+					{ role: 'system', content: system },
+					{ role: 'user', content: user },
+				],
+				text: { format: { type: 'json_schema', name, strict: true, schema } },
+			},
+			{ signal: controller.signal }
 		);
+		if (!response.output_text) throw new Error('Empty OpenAI response');
+		return JSON.parse(response.output_text);
 	} finally {
 		clearTimeout(timeout);
 	}
+}
+
+async function getBookInfo(content: string, apiKey: string): Promise<BookInfo> {
+	return toBookInfo(content, await askModel(apiKey, 'book_info', schema, PROMPT, content));
+}
+
+async function getRecap(request: RecapRequest, apiKey: string): Promise<{ recap: string }> {
+	const { recap } = await askModel(apiKey, 'recap', recapSchema, RECAP_PROMPT, JSON.stringify(request));
+	if (typeof recap !== 'string' || !recap.trim()) throw new Error('Empty recap');
+	return { recap: recap.trim() };
 }
 
 /** GET /books?q=title, author or ISBN */
@@ -244,12 +203,10 @@ export default {
 			const body =
 				await request.json();
 
-			const {
-				content,
-			} =
-				validateInput(
-					body
-				);
+			const isRecap = url.pathname === '/recap';
+			const recapRequest = isRecap ? parseRecapRequest(body) : null;
+			if (isRecap && !recapRequest) return json({ error: 'title and notes are required' }, 400);
+			const content = isRecap ? '' : validateInput(body).content;
 
 			const limited = await checkLimits(env, ip);
 			if (limited) {
@@ -259,11 +216,9 @@ export default {
 				});
 			}
 
-			const result =
-				await getBookInfo(
-					content,
-					env.OPENAI_API_KEY
-				);
+			const result = recapRequest
+				? await getRecap(recapRequest, env.OPENAI_API_KEY)
+				: await getBookInfo(content, env.OPENAI_API_KEY);
 
 			return json(result);
 		} catch (error) {
