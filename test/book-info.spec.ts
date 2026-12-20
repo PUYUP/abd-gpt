@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { toBookInfo } from '../src/book-info';
 
 const q = (quote: string, value: string | number) => ({ quote, value });
-const empty = { title: null, reading_time_minutes: null, from_page: null, to_page: null, pages_read: null };
+const empty = { title: null, reading_time_minutes: null, from_page: null, to_page: null, pages_read: null, note: null };
 
 describe('toBookInfo', () => {
 	it.each([
@@ -34,6 +34,21 @@ describe('toBookInfo', () => {
 		});
 		expect(toBookInfo('I read ten pages', { ...empty, pages_read: q('ten pages', 10) }).pages_read).toBe(10);
 		expect(toBookInfo('until page ten', { ...empty, to_page: q('page ten', 10), pages_read: q('page ten', 10) }).pages_read).toBeNull();
+	});
+
+	it('keeps a spoken note word for word', () => {
+		const said = 'dune page 5 to 9 the desert feels alive to me';
+		expect(toBookInfo(said, { ...empty, note: { quote: 'The desert feels alive to me.', kind: 'note' } }).note).toEqual({ kind: 'note', text: 'The desert feels alive to me.' });
+		expect(toBookInfo(said, { ...empty, note: { quote: 'The desert is beautiful', kind: 'note' } }).note).toBeNull();
+	});
+
+	it('accepts a page in digits when the model rephrased its quote, but never the duration', () => {
+		const time = q('20 menit', 20);
+		expect(toBookInfo('dune halaman 11 sampai 15 20 menit', { ...empty, from_page: q('halaman 11', 11), to_page: q('halaman 15', 15), reading_time_minutes: time })).toEqual({
+			...empty, from_page: 11, to_page: 15, reading_time_minutes: 20,
+		});
+		expect(toBookInfo('dune 20 menit', { ...empty, to_page: q('halaman 20', 20), reading_time_minutes: time }).to_page).toBeNull();
+		expect(toBookInfo('dune 20 menit', { ...empty, to_page: q('halaman 20', 20), reading_time_minutes: q('20 minutes', 20) }).to_page).toBeNull();
 	});
 
 	it('does not translate the title', () => {

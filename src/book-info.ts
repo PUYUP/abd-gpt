@@ -5,9 +5,16 @@ export interface BookInfo {
 	from_page: number | null;
 	to_page: number | null;
 	pages_read: number | null;
+	note: BookNote | null;
 }
 
-type NumberField = Exclude<keyof BookInfo, 'title'>;
+export interface BookNote {
+	/** 'quote' is a passage from the book, 'note' the reader's own thought */
+	kind: 'note' | 'quote';
+	text: string;
+}
+
+type NumberField = Exclude<keyof BookInfo, 'title' | 'note'>;
 
 const PAGE_FIELDS = ['from_page', 'to_page', 'pages_read'] as const;
 
@@ -27,14 +34,20 @@ export const schema = {
 		from_page: quoted('integer'),
 		to_page: quoted('integer'),
 		pages_read: quoted('integer'),
+		note: {
+			type: ['object', 'null'],
+			additionalProperties: false,
+			properties: { quote: { type: 'string' }, kind: { type: 'string', enum: ['note', 'quote'] } },
+			required: ['quote', 'kind'],
+		},
 	},
-	required: ['title', 'reading_time_minutes', 'from_page', 'to_page', 'pages_read'],
+	required: ['title', 'reading_time_minutes', 'from_page', 'to_page', 'pages_read', 'note'],
 };
 
 export const PROMPT = `You extract facts from one spoken sentence about a reading session. The sentence is a speech transcript in any language.
 
 For each field return null, or an object with:
-- quote: the exact words from the sentence that state it, copied character by character in the original language and script. Include the unit or the word next to the number, such as "page eleven" or "twenty minutes".
+- quote: the exact words from the sentence that state it, copied character by character in the original language and script. Include the unit or the word next to the number, such as "page eleven" or "twenty minutes". In "page 11 to 15" the quote for to_page is "to 15". Quote the whole number: in "on birinci" it is "on birinci", not "birinci".
 - value: what those words mean. Numbers may be digits, words or any numeral system; return a plain integer.
 
 Fields:
@@ -43,6 +56,7 @@ Fields:
 - from_page: the page where the reader started.
 - to_page: the page where the reader stopped. "until page 40" and "I am now on page 40" are to_page 40.
 - pages_read: how many pages were read, only when stated as an amount, such as "I read 30 pages".
+- note: anything the reader says about the content of the book, with quote holding all of those words. kind is "quote" when the reader recites a passage from the book, and "note" for the reader's own thoughts, feelings or summary. You may add punctuation and capitals to it, but never change, add, translate or leave out words. Facts that belong to the other fields are not a note.
 
 Never guess, estimate or calculate a missing value. If the sentence does not state a field, return null for it.
 A greeting or small talk has no title.`;
@@ -65,11 +79,16 @@ function toAsciiDigits(text: string): string {
 	});
 }
 
+/** The numbers written with digits in a text, "1,250" both as a whole and in parts. */
+function digitsIn(text: string): number[] {
+	const ascii = toAsciiDigits(text);
+	return [...(ascii.match(/\d+/g) ?? []), ...(ascii.match(/\d{1,3}(?:[.,' ]\d{3})+/g) ?? []).map((n) => n.replace(/\D/g, ''))].map(Number);
+}
+
 /** When the quote contains digits, the value has to be one of those numbers. */
 function matchesDigits(quote: string, value: number): boolean {
-	const ascii = toAsciiDigits(quote);
-	const numbers = [...(ascii.match(/\d+/g) ?? []), ...(ascii.match(/\d{1,3}(?:[.,' ]\d{3})+/g) ?? []).map((n) => n.replace(/\D/g, ''))];
-	return numbers.length === 0 || numbers.some((n) => Number(n) === value);
+	const numbers = digitsIn(quote);
+	return numbers.length === 0 || numbers.includes(value);
 }
 
 /**
@@ -99,6 +118,7 @@ export function toBookInfo(content: string, data: any): BookInfo {
 		from_page: numberOf('from_page'),
 		to_page: numberOf('to_page'),
 		pages_read: numberOf('pages_read'),
+		note: quoteOf('note') ? { kind: data.note.kind === 'quote' ? 'quote' : 'note', text: data.note.quote.trim() } : null,
 	};
 
 	const durationQuote = info.reading_time_minutes ? quoteOf('reading_time_minutes') : '';
@@ -114,6 +134,22 @@ export function toBookInfo(content: string, data: any): BookInfo {
 	const amount = quoteOf('pages_read');
 	const isPageNumber = [quoteOf('from_page'), quoteOf('to_page')].some((quote) => quote && (quote.includes(amount) || amount.includes(quote)));
 	if (isPageNumber || (info.from_page && info.to_page)) info.pages_read = null;
+
+	// The model sometimes rephrases its quote. A page still counts when its number is in the
+	// sentence in digits, apart from the duration and the other page.
+	let rest = content.normalize('NFKC');
+	const duration = durationQuote ? String(data.reading_time_minutes.quote).normalize('NFKC').trim() : '';
+	const at = duration ? rest.toLowerCase().indexOf(duration.toLowerCase()) : -1;
+	if (at >= 0) rest = rest.slice(0, at) + ' ' + rest.slice(at + duration.length);
+	const spoken = digitsIn(rest);
+	const hasDuration = typeof data?.reading_time_minutes?.value === 'number';
+	if (at >= 0 || !hasDuration) {
+		for (const [field, other] of [['from_page', 'to_page'], ['to_page', 'from_page']] as const) {
+			const value = data?.[field]?.value;
+			if (info[field] === null && typeof value === 'number' && value > 0 && value !== info[other] && spoken.includes(value)) info[field] = value;
+		}
+		if (info.from_page && info.to_page) info.pages_read = null;
+	}
 
 	if (info.from_page && info.to_page && info.to_page < info.from_page) info.to_page = null;
 	return info;

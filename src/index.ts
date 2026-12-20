@@ -16,7 +16,7 @@ interface RequestBody {
 }
 
 const MODEL = 'gpt-4o-mini';
-const MAX_CONTENT_LENGTH = 500;
+const MAX_CONTENT_LENGTH = 2000;
 const TIMEOUT_MS = 15000;
 
 let openaiClient: OpenAI | null = null;
@@ -127,7 +127,7 @@ async function getBookInfo(
 					temperature: 0,
 
 					max_output_tokens:
-						400,
+						1500,
 
 					input: [
 						{
