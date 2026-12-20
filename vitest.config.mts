@@ -5,6 +5,7 @@ export default defineWorkersConfig({
 		poolOptions: {
 			workers: {
 				wrangler: { configPath: "./wrangler.jsonc" },
+				miniflare: { bindings: { OPENAI_API_KEY: "test" } },
 			},
 		},
 	},

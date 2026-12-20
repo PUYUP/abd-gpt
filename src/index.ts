@@ -1,7 +1,10 @@
 import OpenAI from 'openai';
 import { BookInfo, PROMPT, schema, toBookInfo } from './book-info';
+import { checkLimits, LimitsEnv, retryAfterSeconds } from './limits';
 
-export interface Env {
+export { DailyUsage } from './limits';
+
+export interface Env extends LimitsEnv {
 	OPENAI_API_KEY: string;
 }
 
@@ -41,7 +44,8 @@ const securityHeaders = {
 
 function json(
 	data: unknown,
-	status = 200
+	status = 200,
+	headers: Record<string, string> = {}
 ): Response {
 	return new Response(
 		JSON.stringify(data),
@@ -50,6 +54,7 @@ function json(
 			headers: {
 				...corsHeaders,
 				...securityHeaders,
+				...headers,
 			},
 		}
 	);
@@ -224,6 +229,14 @@ export default {
 				validateInput(
 					body
 				);
+
+			const limited = await checkLimits(env, request.headers.get('CF-Connecting-IP') ?? 'unknown');
+			if (limited) {
+				console.warn(`Rate limited: ${limited}`);
+				return json({ error: 'Too many requests', reason: limited }, 429, {
+					'Retry-After': String(retryAfterSeconds(limited)),
+				});
+			}
 
 			const result =
 				await getBookInfo(
