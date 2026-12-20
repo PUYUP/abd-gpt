@@ -28,9 +28,15 @@
 		"DAILY_LIMIT_TOTAL": 3000
 	},
 	"durable_objects": {
-		"bindings": [{ "name": "DAILY_USAGE", "class_name": "DailyUsage" }]
+		"bindings": [
+			{ "name": "DAILY_USAGE", "class_name": "DailyUsage" },
+			{ "name": "BOOK_CATALOG", "class_name": "BookCatalog" }
+		]
 	},
-	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["DailyUsage"] }]
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["DailyUsage"] },
+		{ "tag": "v2", "new_sqlite_classes": ["BookCatalog"] }
+	]
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement

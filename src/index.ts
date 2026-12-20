@@ -1,11 +1,14 @@
 import OpenAI from 'openai';
 import { BookInfo, PROMPT, schema, toBookInfo } from './book-info';
-import { checkLimits, LimitsEnv, retryAfterSeconds } from './limits';
+import { BookCatalog, normalizeQuery } from './books';
+import { checkLimits, clientKey, LimitsEnv, retryAfterSeconds } from './limits';
 
 export { DailyUsage } from './limits';
+export { BookCatalog } from './books';
 
 export interface Env extends LimitsEnv {
 	OPENAI_API_KEY: string;
+	BOOK_CATALOG: DurableObjectNamespace<BookCatalog>;
 }
 
 interface RequestBody {
@@ -30,7 +33,7 @@ function getOpenAI(apiKey: string): OpenAI {
 
 const corsHeaders = {
 	'Access-Control-Allow-Origin': '*',
-	'Access-Control-Allow-Methods': 'POST, OPTIONS',
+	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 	'Access-Control-Allow-Headers': 'Content-Type',
 };
 
@@ -175,6 +178,18 @@ async function getBookInfo(
 	}
 }
 
+/** GET /books?q=title, author or ISBN */
+async function searchBooks(url: URL, env: Env, ip: string): Promise<Response> {
+	const query = normalizeQuery((url.searchParams.get('q') ?? '').slice(0, 200));
+	if (query.length < 2) return json({ error: 'q is required' }, 400);
+
+	const result = await env.BOOK_CATALOG.getByName('global').search(query, await clientKey(ip));
+	if ('error' in result) {
+		return result.error === 'busy' ? json(result, 429, { 'Retry-After': '10' }) : json(result, 502);
+	}
+	return json(result, 200, { 'Cache-Control': 'public, max-age=86400' });
+}
+
 export default {
 	async fetch(
 		request: Request,
@@ -192,6 +207,12 @@ export default {
 						corsHeaders,
 				}
 			);
+		}
+
+		const url = new URL(request.url);
+		const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+		if (request.method === 'GET' && url.pathname === '/books') {
+			return searchBooks(url, env, ip);
 		}
 
 		if (
@@ -230,7 +251,7 @@ export default {
 					body
 				);
 
-			const limited = await checkLimits(env, request.headers.get('CF-Connecting-IP') ?? 'unknown');
+			const limited = await checkLimits(env, ip);
 			if (limited) {
 				console.warn(`Rate limited: ${limited}`);
 				return json({ error: 'Too many requests', reason: limited }, 429, {
