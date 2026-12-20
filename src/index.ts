@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { BookInfo, PROMPT, schema, toBookInfo } from './book-info';
 
 export interface Env {
 	OPENAI_API_KEY: string;
@@ -6,13 +7,6 @@ export interface Env {
 
 interface RequestBody {
 	content: string;
-}
-
-interface BookInfo {
-	title: string;
-	reading_time_minutes: number;
-	from_page: number;
-	to_page: number;
 }
 
 const MODEL = 'gpt-4o-mini';
@@ -99,91 +93,6 @@ function validateInput(
 	};
 }
 
-function validateBookInfo(
-	data: any
-): BookInfo {
-	if (
-		typeof data?.title !== 'string' ||
-		data.title.trim() === ''
-	) {
-		throw new Error(
-			'Invalid title'
-		);
-	}
-
-	if (
-		typeof data.reading_time_minutes !==
-		'number' ||
-		data.reading_time_minutes <= 0
-	) {
-		throw new Error(
-			'Invalid reading_time_minutes'
-		);
-	}
-
-	if (
-		typeof data.from_page !==
-		'number' ||
-		data.from_page < 0
-	) {
-		throw new Error(
-			'Invalid from_page'
-		);
-	}
-
-	if (
-		typeof data.to_page !==
-		'number' ||
-		data.to_page <
-		data.from_page
-	) {
-		throw new Error(
-			'Invalid to_page'
-		);
-	}
-
-	return {
-		title: data.title.trim(),
-		reading_time_minutes:
-			Math.round(
-				data.reading_time_minutes
-			),
-		from_page:
-			Math.round(
-				data.from_page
-			),
-		to_page:
-			Math.round(
-				data.to_page
-			),
-	};
-}
-
-const schema = {
-	type: 'object',
-	additionalProperties: false,
-	properties: {
-		title: {
-			type: 'string',
-		},
-		reading_time_minutes: {
-			type: 'integer',
-		},
-		from_page: {
-			type: 'integer',
-		},
-		to_page: {
-			type: 'integer',
-		},
-	},
-	required: [
-		'title',
-		'reading_time_minutes',
-		'from_page',
-		'to_page',
-	],
-};
-
 async function getBookInfo(
 	content: string,
 	apiKey: string
@@ -210,25 +119,13 @@ async function getBookInfo(
 					temperature: 0,
 
 					max_output_tokens:
-						200,
+						400,
 
 					input: [
 						{
 							role: 'system',
 							content:
-								`Determine the book information.
-
-Return:
-- title
-- reading_time_minutes
-- from_page
-- to_page
-
-The rules:
-- always use minutes, convert hours and seconds to minutes
-
-If exact values are unknown,
-estimate realistically.`,
+								PROMPT,
 						},
 						{
 							role: 'user',
@@ -240,6 +137,7 @@ estimate realistically.`,
 						format: {
 							type: 'json_schema',
 							name: 'book_info',
+							strict: true,
 							schema,
 						},
 					},
@@ -263,7 +161,8 @@ estimate realistically.`,
 				response.output_text
 			);
 
-		return validateBookInfo(
+		return toBookInfo(
+			content,
 			parsed
 		);
 	} finally {

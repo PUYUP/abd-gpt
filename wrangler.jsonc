@@ -11,6 +11,8 @@
 		"enabled": true
 	},
 	"upload_source_maps": true,
+	// OPENAI_API_KEY is set in the dashboard; without this every deploy deletes it
+	"keep_vars": true,
 	"compatibility_flags": [
 		"nodejs_compat"
 	]
